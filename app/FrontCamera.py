@@ -6,6 +6,19 @@ import cv2
 import mss
 import numpy as np
 
+# Import your analysis engine
+try:
+    from app.Analysis import AnalysisEngine
+except ImportError:
+    # Fallback dummy class if imported outside project root
+    class AnalysisEngine:
+        def get_screen_commentary(self, symbol="EUR/USD", interval="15min"):
+            return {
+                "main_comment": f"[{symbol} {interval}] Signal: NEUTRAL | Close: 0.0000",
+                "pattern_comment": "Pattern: Standby / Scanning...",
+                "consensus": "NEUTRAL"
+            }
+
 
 class RegionSelector:
     """Semi-transparent full-screen canvas for dragging a Snipping Tool selection box."""
@@ -172,13 +185,15 @@ class RecordingControlPanel:
 
 class CleanRegionRecorder:
 
-    def __init__(self, output_filename="chart_record.mp4", fps=20.0):
+    def __init__(self, output_filename="chart_record.mp4", fps=20.0, symbol="EUR/USD"):
         self.output_filename = output_filename
         self.fps = fps
+        self.symbol = symbol
         self.is_recording = False
         self.stop_requested = False
         self.region = None
         self.border_overlay = None
+        self.analyst = AnalysisEngine()
 
     def start(self):
         print("\n" + "=" * 60)
@@ -234,38 +249,77 @@ class CleanRegionRecorder:
         
         # Position preview window outside the captured region (bottom-right offset)
         cv2.moveWindow(window_name, self.region["left"] + width + 20, self.region["top"])
-        cv2.resizeWindow(window_name, int(width * 0.5), int(height * 0.5))
+        cv2.resizeWindow(window_name, int(width * 0.75), int(height * 0.75))
+
+        # Initial commentary fetch
+        commentary = self.analyst.get_screen_commentary(symbol=self.symbol)
+        last_analysis_time = time.time()
+        analysis_refresh_rate = 10  # Seconds between API re-evaluations
 
         with mss.MSS() as sct:
             while not self.stop_requested:
                 start_time = time.time()
+
+                # Refresh pattern analysis periodically in background loop
+                if time.time() - last_analysis_time > analysis_refresh_rate:
+                    commentary = self.analyst.get_screen_commentary(symbol=self.symbol)
+                    last_analysis_time = time.time()
 
                 # Capture frame from the selected bounding box
                 sct_img = sct.grab(self.region)
                 frame = np.array(sct_img)
                 frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
 
+                # Determine HUD box and text colors based on signal
+                consensus = commentary.get("consensus", "NEUTRAL")
+                if consensus == "BUY":
+                    theme_color = (0, 200, 0)      # Green for Buy
+                elif consensus == "SELL":
+                    theme_color = (0, 0, 220)      # Red for Sell
+                else:
+                    theme_color = (255, 165, 0)    # Orange for Neutral
+
+                # -------------------------------------------------------------
+                # Draw Candlestick Analysis Overlay Box directly on the Frame
+                # -------------------------------------------------------------
+                rec_frame = frame.copy()
+
+                # Background box
+                cv2.rectangle(rec_frame, (10, 10), (min(550, width - 10), 80), (20, 20, 20), -1)
+                cv2.rectangle(rec_frame, (10, 10), (min(550, width - 10), 80), theme_color, 2)
+
+                # Status recording indicator
+                if self.is_recording:
+                    cv2.circle(rec_frame, (25, 28), 5, (0, 0, 255), -1)
+
+                # Render Main Consensus Line
+                cv2.putText(
+                    rec_frame,
+                    commentary.get("main_comment", "Analyzing..."),
+                    (40, 33),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.55,
+                    (255, 255, 255),
+                    2,
+                )
+
+                # Render Pattern Commentary Line
+                cv2.putText(
+                    rec_frame,
+                    commentary.get("pattern_comment", "Scanning..."),
+                    (40, 63),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.5,
+                    theme_color,
+                    2,
+                )
+
                 # Send frame to video file when recording is active
                 if self.is_recording:
-                    rec_frame = frame.copy()
-                    cv2.circle(rec_frame, (15, 15), 6, (0, 0, 255), -1)
                     out.write(rec_frame)
 
                 # Show live preview frame inside its own dedicated window
-                status_text = "REC" if self.is_recording else "STANDBY"
-                status_color = (0, 0, 255) if self.is_recording else (0, 255, 0)
-                
-                preview_frame = frame.copy()
-                cv2.putText(
-                    preview_frame,
-                    f"[{status_text}] - Selected Area Live Feed",
-                    (10, 25),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.5,
-                    status_color,
-                    2,
-                )
-                cv2.imshow(window_name, preview_frame)
+                cv2.imshow(window_name, rec_frame)
                 cv2.waitKey(1)
 
                 elapsed = time.time() - start_time
@@ -276,5 +330,5 @@ class CleanRegionRecorder:
 
 
 if __name__ == "__main__":
-    recorder = CleanRegionRecorder()
+    recorder = CleanRegionRecorder(symbol="EUR/USD")
     recorder.start()
